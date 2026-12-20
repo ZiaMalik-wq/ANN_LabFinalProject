@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 # Image & training defaults (locked on Day 1)
+MALEVIS_SLUG: str = "nimit5/malevis-dataset"  # external dataset, 224x224 RGB
 IMG_SIZE: int = 128
 IN_CHANNELS: int = 1
 SEEDS: tuple[int, ...] = (42, 123, 456)

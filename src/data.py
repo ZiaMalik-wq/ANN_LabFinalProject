@@ -24,6 +24,8 @@ from tqdm import tqdm
 from src.config import HEADER_BYTES, IMG_SIZE, ProjectPaths, default_root
 
 VARIANTS = ("standard", "aspect", "noise", "both", "control")
+# Never used in training: they test whether robustness carries over to new modifications.
+HELDOUT = ("fill", "overlay", "zeropad")
 REGIONS = ("content", "header", "artifact")
 
 
@@ -71,6 +73,13 @@ def make_variant(arr: np.ndarray, variant: str, seed: int = 0) -> np.ndarray:
         return resize(zeros_to_noise(pad_to_square(arr), rng))
     if variant == "control":
         return resize(content_to_noise(arr, rng))
+    if variant == "fill":  # zero bytes become one constant byte
+        return resize(np.where(arr == 0, rng.integers(1, 256), arr).astype(np.uint8))
+    if variant in ("overlay", "zeropad"):  # append 30% more rows: random bytes or zeros
+        extra = np.zeros((int(np.ceil(0.3 * arr.shape[0])), arr.shape[1]), dtype=np.uint8)
+        if variant == "overlay":
+            extra = rng.integers(0, 256, extra.shape, dtype=np.uint8)
+        return resize(np.vstack([arr, extra]))
     raise ValueError(f"Unknown variant: {variant}")
 
 
@@ -122,6 +131,21 @@ def build_cache(paths: ProjectPaths) -> None:
     for v in VARIANTS:
         np.save(paths.cache_dir / f"{v}_{IMG_SIZE}.npy", out[v])
     np.save(paths.cache_dir / f"test_masks_{IMG_SIZE}.npy", masks)
+
+
+def build_heldout_cache(paths: ProjectPaths) -> None:
+    """Held-out modifications for every image (cross-validation tests on all of them)."""
+    from src.prepare_data import download_malimg
+
+    df = pd.read_csv(paths.manifest_path)
+    root = download_malimg(paths.raw_images_dir)
+    out = {v: np.empty((len(df), IMG_SIZE, IMG_SIZE), dtype=np.uint8) for v in HELDOUT}
+    for i, fp in enumerate(tqdm(df["filepath"], desc="Caching held-out modifications", mininterval=10)):
+        arr = load_gray(root / fp)
+        for v in HELDOUT:
+            out[v][i] = make_variant(arr, v, seed=i)
+    for v in HELDOUT:
+        np.save(paths.cache_dir / f"{v}_{IMG_SIZE}.npy", out[v])
 
 
 def load_split(paths: ProjectPaths, split: str, variant: str = "standard"):

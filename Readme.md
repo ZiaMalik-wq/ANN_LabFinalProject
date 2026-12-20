@@ -32,6 +32,8 @@ Team: Aneeq Ur Rehman (`FA23-BCS-031`) & Zia Mustafa (`FA23-BCS-174`)
 | RQ2 and RQ4: performance, efficiency, shortcut removal | `python -m src.evaluate` |
 | RQ3: Grad-CAM region attribution | `python -m src.attribution` |
 | Figures | `python -m src.figures` |
+| RQ4 follow-ups | `python -m src.followup` |
+| Shortcut-robust training, cross-validation, hyperparameters, MaleVis | `python -m src.experiments robust`, `cv`, `hparams`, `external` (or `notebooks/03_guideline_experiments.ipynb`) |
 | Demo | `python app.py` |
 | Tests | `python -m pytest tests` |
 

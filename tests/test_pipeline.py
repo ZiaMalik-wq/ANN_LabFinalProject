@@ -81,3 +81,24 @@ def test_split_never_leaks_groups():
     assert set(split[df.label_id == 2]) == {"train"}  # one duplicate group: cannot be split
     assert all(split[df.label_id == k].nunique() == 3 for k in (0, 1))
     assert (split[df.label_id == 0] == "train").mean() == pytest.approx(0.7, abs=0.01)
+
+
+def test_folds_keep_groups_together():
+    import pandas as pd
+
+    from src.experiments import make_folds
+
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({"family": np.repeat(["a", "b", "c"], [200, 100, 50]), "split": "train"})
+    df["group_id"] = np.r_[np.arange(200), 200 + rng.integers(0, 30, 100), np.full(50, 300)]
+    df.loc[[0, 200], "split"] = "test"  # family c never appears in test, so it is train-only
+    fold = make_folds(df)
+    assert (pd.Series(fold).groupby(df.group_id).nunique() == 1).all()
+    assert (fold[df.family == "c"] == -1).all()
+    assert all(set(fold[df.family == f]) == {0, 1, 2, 3, 4} for f in "ab")
+
+
+def test_default_small_cnn_matches_saved_checkpoints():
+    keys = build_model("smallcnn").state_dict().keys()
+    assert {k.split(".")[0] for k in keys} == {"block1", "block2", "block3", "block4", "fc"}
+    assert sum(p.numel() for p in build_model("smallcnn").parameters()) == 188_473

@@ -13,43 +13,52 @@ from torchvision.models import mobilenet_v2, resnet18
 from src.config import IN_CHANNELS, NUM_CLASSES
 
 
+ACTIVATIONS = {"relu": nn.ReLU, "gelu": nn.GELU, "tanh": nn.Tanh}
+
+
 class SmallCNN(nn.Module):
-    """Four conv blocks + global average pooling (~190K parameters)."""
+    """Four conv blocks + global average pooling (~190K parameters).
 
-    def __init__(self, num_classes: int = NUM_CLASSES) -> None:
+    The arguments exist for the hyperparameter study; the defaults are the reported model.
+    """
+
+    def __init__(self, num_classes: int = NUM_CLASSES, width: float = 1.0, blocks: int = 4,
+                 activation: str = "relu", dropout: float = 0.2) -> None:
         super().__init__()
+        c = [int(width * n) for n in (32, 64, 96, 128)]
 
-        def block(cin: int, cout: int, stride: int = 1) -> nn.Sequential:
+        def block(cin: int, cout: int, stride: int = 1, pool: bool = True) -> nn.Sequential:
             return nn.Sequential(
                 nn.Conv2d(cin, cout, 3, stride=stride, padding=1, bias=False),
                 nn.BatchNorm2d(cout),
-                nn.ReLU(inplace=True),
-                nn.MaxPool2d(2),
+                ACTIVATIONS[activation](),
+                nn.MaxPool2d(2) if pool else nn.Identity(),
             )
 
-        self.block1 = block(IN_CHANNELS, 32, stride=2)  # 128 -> 32
-        self.block2 = block(32, 64)  # -> 16
-        self.block3 = block(64, 96)  # -> 8
-        self.block4 = block(96, 128)  # -> 4
-        self.dropout = nn.Dropout(0.2)
-        self.fc = nn.Linear(128, num_classes)
+        self.block1 = block(IN_CHANNELS, c[0], stride=2)  # 128 -> 32
+        self.block2 = block(c[0], c[1])  # -> 16
+        self.block3 = block(c[1], c[2])  # -> 8
+        self.block4 = block(c[2], c[3]) if blocks >= 4 else nn.Identity()  # -> 4
+        self.block5 = block(c[3], c[3], pool=False) if blocks >= 5 else nn.Identity()
+        self.dropout = nn.Dropout(dropout)
+        self.fc = nn.Linear(c[3] if blocks >= 4 else c[2], num_classes)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        x = self.block4(self.block3(self.block2(self.block1(x))))
+        x = self.block5(self.block4(self.block3(self.block2(self.block1(x)))))
         return self.fc(self.dropout(x.mean(dim=(2, 3))))
 
 
-def build_model(name: str) -> nn.Module:
+def build_model(name: str, num_classes: int = NUM_CLASSES, **small_cnn_args) -> nn.Module:
     if name == "resnet18":
-        m = resnet18(weights=None, num_classes=NUM_CLASSES)
+        m = resnet18(weights=None, num_classes=num_classes)
         m.conv1 = nn.Conv2d(IN_CHANNELS, 64, 7, stride=2, padding=3, bias=False)
         return m
     if name == "mobilenetv2":
-        m = mobilenet_v2(weights=None, num_classes=NUM_CLASSES)
+        m = mobilenet_v2(weights=None, num_classes=num_classes)
         m.features[0][0] = nn.Conv2d(IN_CHANNELS, 32, 3, stride=2, padding=1, bias=False)
         return m
     if name == "smallcnn":
-        return SmallCNN()
+        return SmallCNN(num_classes, **small_cnn_args)
     raise ValueError(f"Unknown model: {name}")
 
 
