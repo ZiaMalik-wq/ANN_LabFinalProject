@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.Python
+venv/
+.venv/
+env/
+
+# Jupyter / Colab
+.ipynb_checkpoints/
+
+# Datasets, checkpoints, and generated outputs (stored on Google Drive)
+data/
+checkpoints/
+results/
+*.pt
+*.pth
+*.onnx
+*.zip
+*.tar.gz
+*.7z
+*.rar
+
+# Credentials & secrets
+kaggle.json
+.env
