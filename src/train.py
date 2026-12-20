@@ -30,9 +30,10 @@ def predict_logits(model: nn.Module, x: torch.Tensor, device: str, batch: int = 
 
 
 def scores(y: np.ndarray, pred: np.ndarray) -> dict:
+    """Macro-F1 covers the families present in y; train-only families have no samples to score."""
     return {
         "accuracy": accuracy_score(y, pred),
-        "macro_f1": f1_score(y, pred, average="macro", labels=range(NUM_CLASSES), zero_division=0),
+        "macro_f1": f1_score(y, pred, average="macro", labels=np.unique(y), zero_division=0),
     }
 
 

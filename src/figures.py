@@ -108,7 +108,7 @@ def fig_rq4(paths: ProjectPaths) -> None:
     save(fig, paths, "rq4_accuracy_drop")
 
 
-def fig_cams(paths: ProjectPaths, families=("Allaple.A", "Yuner.A", "Lolyda.AA1", "Skintrim.N")) -> None:
+def fig_cams(paths: ProjectPaths, families=("Allaple.A", "Fakerean", "Lolyda.AA1", "Skintrim.N")) -> None:
     x, _, rows = load_split(paths, "test")
     pick = [rows.index[rows.family == f][0] for f in families if (rows.family == f).any()]
     fig, axes = plt.subplots(len(pick), 4, figsize=(8, 2.1 * len(pick)), squeeze=False)

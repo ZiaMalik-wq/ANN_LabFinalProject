@@ -42,7 +42,7 @@ def main() -> None:
             pred = rf.fit(tr[cols], tr.label_id).predict(te[cols])
             rows.append({"features": label, "seed": seed, **scores(y, pred)})
             if len(cols) == 3:
-                recalls.append(recall_score(y, pred, average=None, labels=range(NUM_CLASSES)))
+                recalls.append(recall_score(y, pred, average=None, labels=np.unique(y)))
     majority = np.full(len(y), tr.label_id.mode()[0])
     rows.append({"features": "majority class", "seed": 0, **scores(y, majority)})
     rows.append({"features": "uniform chance", "seed": 0, "accuracy": 1 / NUM_CLASSES, "macro_f1": np.nan})
@@ -54,7 +54,7 @@ def main() -> None:
     print(summary.round(4))
 
     names = df.drop_duplicates("label_id").sort_values("label_id").family.tolist()
-    pd.DataFrame({"family": names, "recall": np.mean(recalls, axis=0)}).to_csv(
+    pd.DataFrame({"family": [names[i] for i in np.unique(y)], "recall": np.mean(recalls, axis=0)}).to_csv(
         paths.results_dir / "rq1_per_family_recall.csv", index=False)
 
     images = np.load(paths.cache_dir / f"standard_{IMG_SIZE}.npy", mmap_mode="r")

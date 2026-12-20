@@ -19,7 +19,11 @@ MODEL_LABELS: dict[str, str] = {
 }
 
 # Deduplication & split defaults
-DEFAULT_PHASH_THRESHOLD: int = 4  # Hamming distance <= 4 treated as near-duplicate
+# 16x16 = 256-bit pHash. The default 64-bit hash is too coarse for byteplots: at distance <= 4 it
+# merges all 142 distinct Obfuscator.AD images into one group.
+PHASH_SIZE: int = 16
+DEFAULT_PHASH_THRESHOLD: int = 4  # Hamming distance <= 4 of 256 bits treated as near-duplicate
+MIN_EVAL_IMAGES: int = 5  # families that cannot give val and test this many each stay in train only
 SPLIT_SEED: int = 42
 TRAIN_RATIO: float = 0.70
 VAL_RATIO: float = 0.15

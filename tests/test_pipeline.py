@@ -66,3 +66,18 @@ def test_gradcam_matches_library(name):
         for a, b in zip(ours, ref):
             if a.std() > 0 and b.std() > 0:
                 assert np.corrcoef(a.ravel(), b.ravel())[0, 1] > 0.99
+
+
+def test_split_never_leaks_groups():
+    import pandas as pd
+
+    from src.prepare_data import assign_splits
+
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame({"label_id": np.repeat([0, 1, 2], [300, 100, 80])})
+    df["group_id"] = np.r_[np.arange(300), 300 + rng.integers(0, 5, 100), np.full(80, 400)]
+    split = assign_splits(df, 42)
+    assert (split.groupby(df.group_id).nunique() == 1).all()
+    assert set(split[df.label_id == 2]) == {"train"}  # one duplicate group: cannot be split
+    assert all(split[df.label_id == k].nunique() == 3 for k in (0, 1))
+    assert (split[df.label_id == 0] == "train").mean() == pytest.approx(0.7, abs=0.01)

@@ -12,7 +12,7 @@ import pandas as pd
 import torch
 from sklearn.metrics import recall_score
 
-from src.config import IMG_SIZE, MODEL_NAMES, NUM_CLASSES, SEEDS, ProjectPaths, default_root
+from src.config import IMG_SIZE, MODEL_NAMES, SEEDS, ProjectPaths, default_root
 from src.data import VARIANTS, load_split
 from src.models import build_model, load_checkpoint
 from src.train import device_name, predict_logits, run_name, scores
@@ -58,7 +58,8 @@ def main() -> None:
     xv, yv, _ = load_split(paths, "val")
     _, y, rows_df = data["standard"]
     y = y.numpy()
-    names = rows_df.drop_duplicates("label_id").sort_values("label_id").family.tolist()
+    tested = np.unique(y)
+    names = rows_df.drop_duplicates("label_id").sort_values("label_id").family.tolist()  # same order as tested
 
     runs, recalls, preds, thresholds = [], [], [], {}
     for name in MODEL_NAMES:
@@ -72,7 +73,7 @@ def main() -> None:
                                            "variant": v, "label": y, "pred": pred, "confidence": conf}))
                 if v == "standard":
                     recalls += [{"model": name, "seed": seed, "family": f, "recall": r} for f, r in
-                                zip(names, recall_score(y, pred, average=None, labels=range(NUM_CLASSES)))]
+                                zip(names, recall_score(y, pred, average=None, labels=tested))]
             # Warn below the 5th percentile of confidence on correct validation predictions.
             vconf, vpred = predict_logits(model, xv, device).softmax(1).max(1)
             thresholds[run_name(name, seed)] = float(np.quantile(vconf[vpred == yv].numpy(), 0.05))

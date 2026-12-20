@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import shutil
 from collections import Counter
@@ -12,13 +13,17 @@ import imagehash
 import numpy as np
 import pandas as pd
 from PIL import Image
-from sklearn.model_selection import StratifiedGroupKFold
 from tqdm import tqdm
 
 from src.config import (
     DEFAULT_PHASH_THRESHOLD,
     KAGGLE_DATASET_SLUG,
+    MIN_EVAL_IMAGES,
+    PHASH_SIZE,
     SPLIT_SEED,
+    TEST_RATIO,
+    TRAIN_RATIO,
+    VAL_RATIO,
     ProjectPaths,
     default_root,
 )
@@ -105,8 +110,9 @@ def collect_records(family_root: Path) -> pd.DataFrame:
                 gray = im.convert("L")
                 arr = np.asarray(gray, dtype=np.uint8)
                 orig_h, orig_w = arr.shape
+                pixel_md5 = hashlib.md5(f"{arr.shape}".encode() + arr.tobytes()).hexdigest()
                 zero_frac = float(np.mean(arr == 0))
-                phash_hex = str(imagehash.phash(gray))
+                phash_hex = str(imagehash.phash(gray, hash_size=PHASH_SIZE))
 
             records.append(
                 {
@@ -118,6 +124,7 @@ def collect_records(family_root: Path) -> pd.DataFrame:
                     "orig_w": int(orig_w),
                     "zero_frac": round(zero_frac, 6),
                     "phash": phash_hex,
+                    "pixel_md5": pixel_md5,
                 }
             )
 
@@ -125,7 +132,7 @@ def collect_records(family_root: Path) -> pd.DataFrame:
 
 
 def cluster_phashes(phash_list: list[str], threshold: int) -> tuple[np.ndarray, dict]:
-    """Group images whose 64-bit pHash Hamming distance is <= threshold."""
+    """Group images whose pHash Hamming distance is <= threshold."""
     n = len(phash_list)
     hash_bytes = np.vstack([np.frombuffer(bytes.fromhex(h), dtype=np.uint8) for h in phash_list])
     uf = UnionFind(n)
@@ -150,7 +157,7 @@ def cluster_phashes(phash_list: list[str], threshold: int) -> tuple[np.ndarray, 
     stats = {
         "total_images": n,
         "phash_hamming_threshold": threshold,
-        "exact_duplicate_images": int(exact_dup_images),
+        "same_phash_extra_images": int(exact_dup_images),
         "unique_groups": len(unique_roots),
         "multi_image_groups": int(near_dup_groups),
         "near_duplicate_extra_images": int(near_dup_images),
@@ -159,33 +166,33 @@ def cluster_phashes(phash_list: list[str], threshold: int) -> tuple[np.ndarray, 
 
 
 def assign_splits(df: pd.DataFrame, seed: int) -> pd.Series:
-    """Stratified 70/15/15 split keeping each pHash group strictly in one split."""
-    sgkf = StratifiedGroupKFold(n_splits=20, shuffle=True, random_state=seed)
-    splits = pd.Series(index=df.index, dtype=object)
+    """Per-family 70/15/15 split that keeps every duplicate group in one split.
 
-    for fold_idx, (_, val_idx) in enumerate(sgkf.split(df, df["label_id"], groups=df["group_id"])):
-        if fold_idx < 14:
-            split_name = "train"
-        elif fold_idx < 17:
-            split_name = "val"
-        else:
-            split_name = "test"
-        splits.iloc[val_idx] = split_name
+    Some families have too few duplicate groups to fill all three splits without leaking (all 800
+    Yuner.A images are identical). If val or test would get fewer than MIN_EVAL_IMAGES images, the
+    family is used for training only.
+    """
+    rng = np.random.default_rng(seed)
+    ratios = {"train": TRAIN_RATIO, "val": VAL_RATIO, "test": TEST_RATIO}
+    groups = df.groupby("group_id").agg(size=("label_id", "size"), label=("label_id", lambda x: x.mode()[0]))
+    assigned: dict[int, str] = {}
 
-    # Sanity checks: zero group leakage and all classes represented in each split
-    for a, b in [("train", "val"), ("train", "test"), ("val", "test")]:
-        ga = set(df.loc[splits == a, "group_id"])
-        gb = set(df.loc[splits == b, "group_id"])
-        if ga & gb:
-            raise RuntimeError(f"Group leakage detected between {a} and {b}: {len(ga & gb)} groups")
+    for _, fam in groups.groupby("label"):
+        # Largest groups first (ties shuffled), each to the split furthest below its target.
+        fam = fam.iloc[rng.permutation(len(fam))].sort_values("size", ascending=False, kind="stable")
+        need = {k: r * fam["size"].sum() for k, r in ratios.items()}
+        got = dict.fromkeys(ratios, 0)
+        chosen = {}
+        for gid, size in fam["size"].items():
+            split = max(need, key=need.get)
+            chosen[gid] = split
+            need[split] -= size
+            got[split] += size
+        if min(got["val"], got["test"]) < MIN_EVAL_IMAGES:
+            chosen = dict.fromkeys(fam.index, "train")
+        assigned.update(chosen)
 
-    n_classes = df["label_id"].nunique()
-    for s in ("train", "val", "test"):
-        present = df.loc[splits == s, "label_id"].nunique()
-        if present != n_classes:
-            raise RuntimeError(f"Split '{s}' has only {present}/{n_classes} classes")
-
-    return splits
+    return df["group_id"].map(assigned)
 
 
 def run(drive_root: Path, phash_threshold: int, seed: int, skip_download: bool) -> None:
@@ -200,7 +207,11 @@ def run(drive_root: Path, phash_threshold: int, seed: int, skip_download: bool) 
     cross_family_groups = int((df.groupby("group_id")["family"].nunique() > 1).sum())
     dedup_stats["cross_family_duplicate_groups"] = cross_family_groups
 
+    dedup_stats["pixel_identical_extra_images"] = int(len(df) - df["pixel_md5"].nunique())
+
     df["split"] = assign_splits(df, seed=seed)
+    tested = set(df.loc[df["split"] == "test", "family"])
+    dedup_stats["train_only_families"] = sorted(set(df["family"]) - tested)
     dedup_stats["split_counts"] = df["split"].value_counts().to_dict()
 
     df.to_csv(paths.manifest_path, index=False)
