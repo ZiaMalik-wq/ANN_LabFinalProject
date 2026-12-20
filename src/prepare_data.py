@@ -100,11 +100,14 @@ def download_malimg(dest_dir: Path) -> Path:
 
 def collect_records(family_root: Path) -> pd.DataFrame:
     """Read every grayscale image once to capture original metadata and pHash."""
-    family_dirs = sorted(d for d in family_root.iterdir() if d.is_dir())
+    # Sort by name, not by path: Windows compares paths case-insensitively, which would swap the labels of
+    # C2LOP.P and C2LOP.gen!g relative to Linux and silently mislabel models trained on Colab.
+    family_dirs = sorted((d for d in family_root.iterdir() if d.is_dir()), key=lambda d: d.name)
     records: list[dict] = []
 
     for label_id, fam_dir in enumerate(family_dirs):
-        img_files = sorted(p for p in fam_dir.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTS)
+        img_files = sorted((p for p in fam_dir.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTS),
+                           key=lambda p: p.name)
         for img_path in tqdm(img_files, desc=f"[{label_id + 1}/{len(family_dirs)}] {fam_dir.name}", leave=False):
             with Image.open(img_path) as im:
                 gray = im.convert("L")

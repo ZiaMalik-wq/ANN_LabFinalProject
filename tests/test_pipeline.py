@@ -102,3 +102,14 @@ def test_default_small_cnn_matches_saved_checkpoints():
     keys = build_model("smallcnn").state_dict().keys()
     assert {k.split(".")[0] for k in keys} == {"block1", "block2", "block3", "block4", "fc"}
     assert sum(p.numel() for p in build_model("smallcnn").parameters()) == 188_473
+
+
+def test_family_labels_do_not_depend_on_the_operating_system(tmp_path):
+    from PIL import Image
+
+    from src.prepare_data import collect_records
+
+    for fam in ("C2LOP.gen!g", "C2LOP.P"):
+        (tmp_path / fam).mkdir()
+        Image.fromarray(np.arange(1024, dtype=np.uint8).reshape(32, 32)).save(tmp_path / fam / "a.png")
+    assert collect_records(tmp_path).family.tolist() == ["C2LOP.P", "C2LOP.gen!g"]  # case-sensitive order

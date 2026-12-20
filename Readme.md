@@ -34,7 +34,9 @@ Team: Aneeq Ur Rehman (`FA23-BCS-031`) & Zia Mustafa (`FA23-BCS-174`)
 | Figures | `python -m src.figures` |
 | RQ4 follow-ups | `python -m src.followup` |
 | Shortcut-robust training, cross-validation, hyperparameters, MaleVis | `python -m src.experiments robust`, `cv`, `hparams`, `external` (or `notebooks/03_guideline_experiments.ipynb`) |
+| Tables and figures for these experiments | `python -m src.summarize` |
 | Demo | `python app.py` |
+| Report | `python report/build_report.py` |
 | Tests | `python -m pytest tests` |
 
 Outside Colab, the commands use this folder's own `data/`, `checkpoints/` and `results/`.

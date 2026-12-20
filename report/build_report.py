@@ -25,6 +25,17 @@ rq4 = pd.read_csv(R / "rq4_shortcut_removal.csv").set_index(["model", "variant"]
 noal = pd.read_csv(R / "rq4_without_allaple.csv").set_index(["model", "variant"])
 retr = pd.read_csv(R / "rq4_retrained.csv").set_index("test_variant")
 man = pd.read_csv(ROOT / "data" / "manifest.csv")
+rob = pd.read_csv(R / "robust_summary.csv").set_index(["model", "robust", "test"]).sort_index()
+rnoal = pd.read_csv(R / "robust_without_allaple.csv").set_index(["model", "robust", "test"]).sort_index()
+cv = pd.read_csv(R / "cv_summary.csv").set_index(["model", "robust", "test"]).sort_index()
+folds = pd.read_csv(R / "cv_folds.csv")
+hp = pd.read_csv(R / "hparams_summary.csv").set_index(["model", "setting"])
+ext = pd.read_csv(R / "external_retrained.csv").set_index(["model", "robust", "test"]).sort_index()
+direct = pd.read_csv(R / "external_direct.csv").set_index(["model", "robust", "family"]).sort_index()
+report = pd.read_csv(R / "final_classification_report.csv").set_index("family")
+runs = [json.loads(f.read_text()) for f in sorted((R / "experiments" / "robust").glob("smallcnn_*_robust.json"))]
+final = max(runs, key=lambda x: x["best_val_macro_f1"])
+exr = json.loads((R / "experiments" / "external" / "retrained_smallcnn_seed42_robust.json").read_text())
 BASE = rq1.loc["height + width + zero fraction"]
 
 
@@ -133,32 +144,58 @@ big, med, small = rq2.loc["resnet18"], rq2.loc["mobilenetv2"], rq2.loc["smallcnn
 ratio = big.params / small.params
 d4 = lambda m, v: rq4.loc[(m, v), "accuracy_drop_mean"]
 H("Abstract")
-P(f"Recent malware image classifiers score above 99% on the Malimg benchmark, and many papers now focus on making them "
-  f"smaller. We test whether small models reach that accuracy by relying more on shortcuts, meaning file size and empty "
-  f"padding, than large ones. We trained ResNet-18, MobileNetV2 and a custom {small.params / 1e3:.0f}K-parameter CNN on a "
-  f"duplicate-aware split, with three seeds each. A random forest that sees only image height, width and zero-byte fraction "
-  f"reaches {pc(BASE.accuracy_mean)} accuracy, so shortcuts alone nearly solve the dataset. The small CNN matches ResNet-18 "
-  f"({pc(small.accuracy_mean)} against {pc(big.accuracy_mean)}) with {ratio:.0f} times fewer parameters. **We found no "
-  f"consistent evidence that smaller models rely more on shortcuts.** Grad-CAM differences are about one to two percentage "
-  f"points and reverse between layers. When zero bytes are replaced by noise, the small CNN loses less accuracy than "
-  f"ResNet-18 ({100 * d4('smallcnn', 'noise'):.1f} against {100 * d4('resnet18', 'noise'):.1f} points). All three models "
-  f"fail badly on images without the shortcuts, so the main concern is the benchmark and not model size.")
+SM = lambda t, b=True: rob.loc[("smallcnn", b, t)]
+P(f"Malware image classifiers score above 99% on the Malimg benchmark, and many papers now focus on making them smaller. We "
+  f"test whether small models reach that accuracy by relying on shortcuts, meaning file size and empty padding, and we "
+  f"propose a training method that reduces this reliance. We trained ResNet-18, MobileNetV2 and a custom "
+  f"{small.params / 1e3:.0f}K-parameter CNN on a duplicate-aware split with three seeds each. A random forest that sees only "
+  f"image height, width and zero-byte fraction reaches {pc(BASE.accuracy_mean)} accuracy, so shortcuts alone nearly solve "
+  f"the dataset. The small CNN matches ResNet-18 with {ratio:.0f} times fewer parameters, and we found no consistent evidence "
+  f"that it relies more on shortcuts. However, every model fails when the shortcuts are changed. **Our shortcut-robust "
+  f"training raises the small CNN’s accuracy on images with both shortcuts changed from {pc(SM('both', False).accuracy_mean)} to "
+  f"{pc(SM('both').accuracy_mean)}, while accuracy on normal images is {pc(SM('standard').accuracy_mean)} (before: "
+  f"{pc(SM('standard', False).accuracy_mean)}).** Five-fold cross-validation confirms the gain. The benefit carries over to one "
+  f"of three modifications never used in training, but not clearly to the two that append bytes. On a second dataset, "
+  f"MaleVis, the small CNN again stays within about one point of ResNet-18.")
 
 # ---------- 1 ----------
 H("1. Introduction")
-P("A program file is a sequence of bytes. Writing each byte as one grayscale pixel and wrapping the sequence into rows gives "
-  "an image called a byteplot. Malware from the same family tends to produce similar byteplots, so family classification "
-  "becomes an image classification problem [1].")
-P("Malimg [1] has 9,339 byteplots from 25 families and is widely used for this task. Reported accuracy is now above 99.5% "
-  "[11], [12], so accuracy says little about what a model has learned. The images also carry easy clues that are not code: "
-  "their shape encodes file size, and runs of zero bytes form black blocks. A model that depends on these clues may fail "
-  "on new or modified malware.")
-P("Lightweight models are proposed for phones and IoT devices, so it matters whether shrinking a model changes what it "
-  "relies on. We ask four questions:")
+H("1.1 Problem and significance", 2)
+P("Security teams receive far more malware samples than people can analyse by hand. Sorting a new sample into a known family "
+  "tells an analyst how it behaves and how to respond. A program file is a sequence of bytes. Writing each byte as one "
+  "grayscale pixel and wrapping the sequence into rows gives an image called a byteplot. Malware from the same family tends to "
+  "produce similar byteplots, so family classification becomes an image classification problem [1] that needs no execution of "
+  "the malware.")
+H("1.2 Challenges and limits of existing work", 2)
+B("**Accuracy is saturated.** Reported accuracy on Malimg [1] is above 99.5% [11], [12], so it no longer separates good models "
+  "from bad ones.",
+  "**The images contain shortcuts.** Image shape encodes file size, and runs of zero bytes form black blocks. These are easy "
+  "clues but not malicious code, and an attacker can change them cheaply.",
+  "**Duplicates leak between training and test** when the data are split at random.",
+  "**Size and explanation are studied separately.** Papers on lightweight models do not check what the models use, and papers "
+  "on explanation do not compare model sizes.")
+H("1.3 Motivation", 2)
+P("Lightweight models are proposed for phones and IoT devices. If a model becomes small by learning only file size and padding, "
+  "it will fail on modified malware even though its benchmark score looks excellent. This should be measured before such models "
+  "are used.")
+H("1.4 Proposed solution and contribution", 2)
+B("**Shortcut-robust training, our proposed improvement.** During training, half of the images have their shape, their padding "
+  "or both changed at random, so a model cannot depend on these cues.",
+  "**A measurement of shortcut use across three model sizes** on one duplicate-aware split, using a shortcut-only baseline, "
+  "region attribution and shortcut removal with a control.",
+  "**A duplicate audit of Malimg** and a split that keeps copies together.",
+  "**A working application** that shows the prediction, what influenced it, and how it changes when the shortcuts change.")
+P("Earlier work explains one model, or makes models smaller, or reports duplicates. We found no study that combines these "
+  "measurements across model sizes on Malimg and then trains against the shortcuts it finds.")
+H("1.5 Objectives and research questions", 2)
 B("**RQ1:** How accurate is a classifier that uses only shortcuts?",
   "**RQ2:** How do accuracy, macro-F1 and efficiency trade off across three model sizes?",
   "**RQ3:** How is each model’s Grad-CAM attention divided between content, header and artifact regions?",
-  "**RQ4:** How much accuracy does each model lose when the shortcuts are removed?")
+  "**RQ4:** How much accuracy does each model lose when the shortcuts are removed?",
+  "**Improvement objective:** reduce that loss without giving up accuracy on normal images or the small model’s efficiency.")
+H("1.6 Scope", 2)
+P("The project covers family classification of known Windows malware from grayscale images. It does not detect whether a file is "
+  "malicious, does not analyse running programs, and does not handle executable files.")
 
 # ---------- 2 ----------
 H("2. Related work")
@@ -180,8 +217,19 @@ T("Closest studies and what they cover.", ["Study", "Images", "Analysis on Malim
    ["This work", "Yes", "Yes", "Yes", "Yes", "Yes"]], [1.35, 0.9, 1.05, 1.1, 1.0, 0.87])
 
 # ---------- 3 ----------
-H("3. Method")
-H("3.1 Data and duplicate-aware split", 2)
+H("3. Dataset and preprocessing")
+H("3.1 Source and structure", 2)
+P(f"Malimg was published by Nataraj et al. [1]. We used the copy at kaggle.com/datasets/ikrambenabd/malimg-original. It has "
+  f"{dd['total_images']:,} grayscale PNG images in 25 folders, one per malware family. Image width depends on file size, and "
+  f"height follows from the number of bytes. The families are very uneven: the largest, Allaple.A, has "
+  f"{(man.family == 'Allaple.A').sum():,} images and the smallest, Skintrim.N, has {(man.family == 'Skintrim.N').sum()}.")
+tab = pd.crosstab(man.family, man.split)[["train", "val", "test"]]
+fams = sorted(tab.index)
+half = [[f, int(tab.loc[f].sum()), *map(int, tab.loc[f])] for f in fams]
+T("Images per family and split.", ["Family", "All", "Train", "Val", "Test"] * 2,
+  [half[i] + (half[i + 13] if i + 13 < 25 else [""] * 5) for i in range(13)],
+  [1.15, 0.45, 0.5, 0.45, 0.45] * 2)
+H("3.2 Duplicate-aware split", 2)
 same = man.groupby("family").pixel_md5.nunique()
 P(f"We grouped near-identical images with a 256-bit perceptual hash (pHash), joining images that differ in at most "
   f"{dd['phash_hamming_threshold']} bits. Each group stays in one split. The default 64-bit hash was too coarse: it merged "
@@ -195,14 +243,39 @@ sc = dd["split_counts"]
 P(f"The split is 70/15/15 within each family: {sc['train']:,} training, {sc['val']:,} validation and {sc['test']:,} test "
   f"images. Autorun.K, Dontovo.A and Yuner.A have too few distinct groups to fill three splits, so they are used for training "
   f"only. The models still output 25 classes, but **all test scores cover the other 22 families**.")
-H("3.2 Models and training", 2)
-P("Images are stretched to 128×128 with one channel. ResNet-18 and MobileNetV2 use the standard architectures with a "
-  "one-channel first layer. Our small CNN has four convolution blocks (32, 64, 96 and 128 filters) followed by global average "
-  "pooling. All three end in a 4×4 feature map, so their Grad-CAM heatmaps have the same resolution.")
+H("3.3 Preparation and augmentation", 2)
+B("**Resizing:** each image is stretched to 128×128 pixels with one channel.",
+  "**Normalisation:** pixel values are scaled from 0–255 to the range −1 to 1.",
+  "**Class balance:** the loss gives rare families more weight, in inverse proportion to their training count.",
+  "**Augmentation:** the baselines use none, because flips and rotations would change the order of the bytes. The proposed "
+  "training method is itself an augmentation, designed for this problem (Section 4.3).")
+H("4. Models and method")
+H("4.1 Three architectures", 2)
+B(f"**ResNet-18 (large, {big.params / 1e6:.2f}M parameters).** Eighteen layers in residual blocks. Each block adds its input to "
+  "its output through a skip connection, which lets gradients pass through a deep network without fading.",
+  f"**MobileNetV2 (medium, {med.params / 1e6:.2f}M).** Uses depthwise separable convolutions, which filter each channel "
+  "separately and then mix channels with 1×1 convolutions. Inverted residual blocks widen the features, filter them and "
+  "narrow them again. This needs far less computation than ordinary convolutions.",
+  f"**Small CNN (small, {small.params / 1e6:.2f}M).** Our own network. Four blocks with 32, 64, 96 and 128 filters, each made of "
+  "convolution, batch normalisation and ReLU, reduce the image to a 4×4 map. Global average pooling, dropout and one linear "
+  "layer give the family scores.")
+P("ResNet-18 and MobileNetV2 use a one-channel first layer. All three models end in a 4×4 feature map, so their Grad-CAM "
+  "heatmaps have the same resolution.")
+H("4.2 Training", 2)
 P("All models are trained from scratch with Adam (learning rate 0.001, batch size 64), class-weighted cross-entropy, at most "
   "20 epochs, and early stopping after 5 epochs without a better validation macro-F1. Each uses seeds 42, 123 and 456 on "
   "the same split. Results are mean ± standard deviation over seeds.")
-H("3.3 Measurements", 2)
+H("4.3 Proposed improvement: shortcut-robust training", 2)
+P("Each time an image is used in training, it is left normal with probability 0.5. Otherwise it is replaced by one of three "
+  "modified copies, chosen at random: padded to a square, zero bytes changed to noise, or both. The choice is redrawn every "
+  "epoch and the label never changes. Shape and padding therefore stop being reliable clues, and the model has to use "
+  "patterns that survive the changes. The architecture, size and speed stay the same. Early stopping uses macro-F1 averaged "
+  "over the normal and modified validation images.")
+P("Doing well on modifications seen in training is not enough evidence. We therefore also test on three **held-out "
+  "modifications that were never used in training**: zero bytes changed to one constant byte, 30% more rows of random bytes "
+  "appended, and 30% more rows of zero bytes appended. Appending bytes is a realistic change, because it does not alter how "
+  "most programs run.")
+H("4.4 Evaluation", 2)
 B("**RQ1:** a random forest (300 trees) trained only on original height, original width and zero-byte fraction.",
   "**RQ2:** accuracy, macro-F1, parameters, FLOPs, file size, and single-image CPU time averaged over 1,000 runs. FLOPs are "
   "counted as twice the multiply–accumulate operations.",
@@ -212,12 +285,32 @@ B("**RQ1:** a random forest (300 trees) trained only on original height, origina
   "correction. We repeat the analysis on a 16×16 middle layer and compare heatmaps with those of randomly initialised "
   "models [20].",
   "**RQ4:** accuracy on test images that are (a) padded to a square before resizing, (b) changed so that zero bytes become "
-  "random noise, or (c) both. As a **control**, we replace the same number of non-zero bytes with noise.")
+  "random noise, or (c) both. As a **control**, we replace the same number of non-zero bytes with noise.",
+  "**Cross-validation:** 5 folds with duplicate groups kept together. In each round three folds train, one validates and one "
+  "tests, so each image of the 22 families is tested exactly once.",
+  "**Hyperparameters:** one setting is changed at a time from the reference configuration, with three seeds. Only validation "
+  "scores are used, so the test set plays no part in tuning.",
+  "**External data:** MaleVis, a dataset from a different source with 26 classes.")
 
 # ---------- 4 ----------
-H("4. Results")
-H("4.1 RQ1: shortcuts alone nearly solve Malimg", 2)
-P(f"Three numbers per image give **{pc(BASE.accuracy_mean)} accuracy and {pc(BASE.macro_f1_mean)} macro-F1** (Figure 1). "
+H("5. Results")
+H("5.1 Training behaviour", 2)
+P("Figure 1 shows loss and accuracy for training and validation data. All models learn most of the task within a few epochs. "
+  "Validation loss stops falling while training loss continues down, which is the start of overfitting, and early stopping "
+  "keeps the model from the best epoch (dotted line). Robust training converges more slowly because the images keep changing.")
+ya, ak = (man[man.family == f] for f in ("Yuner.A", "Autorun.K"))
+bits = min(bin(int(a, 16) ^ int(b, 16)).count("1") for a in ya.phash.unique() for b in ak.phash.unique())
+P(f"Training accuracy is often below validation accuracy, which is unusual and has a clear cause. The {len(ya)} Yuner.A images "
+  f"are one image repeated, and it is almost the same picture as the {len(ak)} Autorun.K images (equal size, and as few as {bits} "
+  f"of 256 hash bits apart). In the seed 42 models we checked, ResNet-18 labels both families Yuner.A and the small CNN labels both "
+  f"Autorun.K. One of the two families is then always wrong, which limits training accuracy to about "
+  f"{pc(1 - len(ak) / sc['train'], 0)} or {pc(1 - len(ya) / sc['train'], 0)}. Both families are used only for training, so "
+  f"validation and test scores are not affected. Dropout, which is active only in training, also lowers the small CNN’s "
+  f"curve.")
+FIG("learning_curves.png", "Training and validation loss (log scale) and accuracy, seed 42. For robust training, both curves "
+    "include modified images.", 6.3)
+H("5.2 RQ1: shortcuts alone nearly solve Malimg", 2)
+P(f"Three numbers per image give **{pc(BASE.accuracy_mean)} accuracy and {pc(BASE.macro_f1_mean)} macro-F1** (Figure 2). "
   f"Always guessing the largest family gives {pc(rq1.loc['majority class', 'accuracy_mean'])}, which is a fairer reference "
   f"than the 4% chance level because the families are uneven. Height alone gives "
   f"{pc(rq1.loc['height only', 'accuracy_mean'])}. The hypothesis is supported.")
@@ -225,7 +318,7 @@ FIG("rq1_shortcut_baseline.png", "Test accuracy of the random forest by the info
 FIG("rq1_family_averages.png", "Average image of each family, with the number of images. Sharp bands show structure shared by "
     "the whole family.", 5.0)
 
-H("4.2 RQ2: the small model matches the large one", 2)
+H("5.3 RQ2: the small model matches the large one", 2)
 T("Performance and efficiency (mean ± SD over three seeds; CPU time on one thread).",
   ["Model", "Accuracy (%)", "Macro-F1 (%)", "Parameters", "MFLOPs", "Size (MB)", "CPU time (ms)"],
   [[NAMES[m], ms(r, "accuracy"), ms(r, "macro_f1"), f"{r.params / 1e6:.2f}M", f"{r.mflops:.0f}", f"{r.size_mb:.1f}",
@@ -241,7 +334,7 @@ P(f"Most errors are between close variants. Recall on Swizzor.gen!E is {sw('Swiz
   f"mostly confused with Swizzor.gen!I.")
 FIG("rq2_f1_vs_params.png", "Macro-F1 against parameter count. The vertical axis does not start at zero.", 5.0)
 
-H("4.3 RQ3: no consistent shift in attention", 2)
+H("5.4 RQ3: no consistent shift in attention", 2)
 share = lambda l, m, r: f"{100 * rq3.loc[(l, m), r + '_mean']:.1f}"
 rows = [[{"last": "Last (4×4)", "mid": "Middle (16×16)"}[l], NAMES[m], *(share(l, m, r) for r in ("content", "header", "artifact"))]
         for l in ("last", "mid") for m in NAMES]
@@ -260,7 +353,7 @@ P(f"In the sanity check, heatmaps of trained and randomly initialised models had
 FIG("rq3_region_attribution.png", "Grad-CAM heat by region, compared with region area.", 6.2)
 FIG("rq3_gradcam_examples.png", "Last-layer Grad-CAM for one test image from each of four families (seed 42).", 4.6)
 
-H("4.4 RQ4: every model breaks, and the small one does not break more", 2)
+H("5.5 RQ4: every model breaks, and the small one does not break more", 2)
 V = {"standard": "Unmodified", "aspect": "(a) Padded to square", "noise": "(b) Zeros to noise", "both": "(c) Both",
      "control": "Control"}
 T("Test accuracy on modified images (%, mean ± SD).", ["Test images", *NAMES.values()],
@@ -276,20 +369,131 @@ P(f"**The small CNN’s advantage is mostly due to two families.** Allaple.A and
   f"{pc(noal.loc[('mobilenetv2', 'noise'), 'accuracy_mean'], 0)} for MobileNetV2 and "
   f"{pc(noal.loc[('smallcnn', 'noise'), 'accuracy_mean'], 0)} for the small CNN. On the remaining families, all three fail "
   f"almost equally.")
-P(f"**Retraining recovers most of the accuracy.** We retrained the small CNN on images with both modifications. It reaches "
-  f"{ms(retr.loc['both'], 'accuracy')}% accuracy and {ms(retr.loc['both'], 'macro_f1')}% macro-F1 on test images modified in "
-  f"the same way, compared with {ms(rq4.loc[('smallcnn', 'both')], 'accuracy')}% accuracy without retraining. Enough family "
-  f"information therefore remains after the modification. The original models failed because they had learned to depend on "
-  f"the removed patterns, or because the modified images were unlike anything in training. This test was run only for the small "
-  f"CNN.")
+P(f"**Training only on modified images is not a solution.** A small CNN trained only on images with both changes reaches "
+  f"{ms(retr.loc['both'], 'accuracy')}% on test images changed in the same way, so enough family information remains in them. But "
+  f"it scores only {ms(retr.loc['standard'], 'accuracy')}% on normal images. It swapped one narrow condition for another. This "
+  f"led us to mix normal and modified images in the proposed method.")
+
+H("5.6 Shortcut-robust training against the baselines", 2)
+TL = {"standard": "Normal images", "aspect": "Padded to square", "noise": "Zeros to noise", "both": "Both changes",
+      "control": "Control", "fill": "Zeros to constant byte*", "overlay": "Random bytes added*", "zeropad": "Zero bytes added*"}
+T("Test accuracy (%) with normal and shortcut-robust training (mean ± SD, three seeds). * = never used in training.",
+  ["Test images", *(f"{n}, {k}" for n in NAMES.values() for k in ("normal", "robust"))],
+  [[lab, *(ms(rob.loc[(m, b, t)], "accuracy") for m in NAMES for b in (False, True))] for t, lab in TL.items()],
+  [1.35, 0.82, 0.82, 0.82, 0.82, 0.82, 0.82])
+A = lambda m, b, t: rob.loc[(m, b, t), "accuracy_mean"]
+P(f"**On the trained modifications the improvement is very large.** With both changes, accuracy rises from "
+  f"{pc(A('resnet18', False, 'both'))} to {pc(A('resnet18', True, 'both'))} for ResNet-18, from "
+  f"{pc(A('mobilenetv2', False, 'both'))} to {pc(A('mobilenetv2', True, 'both'))} for MobileNetV2, and from "
+  f"{pc(A('smallcnn', False, 'both'))} to {pc(A('smallcnn', True, 'both'))} for the small CNN. Accuracy on normal images changes "
+  f"by less than half a point. The gain does not depend on the Allaple families: without them the small CNN goes from "
+  f"{pc(rnoal.loc[('smallcnn', False, 'both'), 'accuracy_mean'])} to {pc(rnoal.loc[('smallcnn', True, 'both'), 'accuracy_mean'])}.")
+P(f"**On held-out modifications the result is mixed.** When zero bytes become a constant byte, all three models improve, the "
+  f"small CNN from {pc(A('smallcnn', False, 'fill'))} to {pc(A('smallcnn', True, 'fill'))}. When bytes are appended, robust "
+  f"training gives no reliable gain. With random bytes added, the small CNN moves from {pc(A('smallcnn', False, 'overlay'))} to "
+  f"{pc(A('smallcnn', True, 'overlay'))}, within the variation between seeds, and MobileNetV2 gets worse. Appending rows "
+  f"squeezes the original content into a smaller part of the resized image, and the method never trains for that shift. "
+  f"Robustness therefore extends to similar changes, not to every change.")
+FIG("robust_training.png", "Test accuracy with normal and robust training. Bars show one SD. * = never used in training.", 6.3)
+
+H("5.7 Hyperparameter experiments", 2)
+h = lambda s, m="smallcnn": f"{100 * hp.loc[(m, s), 'val_macro_f1_mean']:.1f}"
+hs = lambda s: f"{h(s)} ± {100 * hp.loc[('smallcnn', s), 'val_macro_f1_std']:.1f}"
+REF = hs("reference")
+T("Small CNN validation macro-F1 (%, mean ± SD, three seeds). The reference value is in the second column.",
+  ["Hyperparameter", "Reference", "Other values tried"],
+  [["Learning rate", f"0.001: {REF}", f"0.0001: {hs('lr=0.0001')};  0.0003: {hs('lr=0.0003')};  0.003: {hs('lr=0.003')}"],
+   ["Batch size", f"64: {REF}", f"32: {hs('batch=32')};  128: {hs('batch=128')}"],
+   ["Maximum epochs", f"20: {REF}", f"10: {hs('epochs=10')};  40: {hs('epochs=40')}"],
+   ["Convolution blocks (layers)", f"4: {REF}", f"3: {hs('blocks=3')};  5: {hs('blocks=5')}"],
+   ["Filters per layer (neurons)", f"32–128: {REF}", f"half: {hs('width=0.5')};  double: {hs('width=2')}"],
+   ["Activation", f"ReLU: {REF}", f"GELU: {hs('activation=gelu')};  tanh: {hs('activation=tanh')}"],
+   ["Optimizer", f"Adam: {REF}", f"AdamW: {hs('optimizer=adamw')};  SGD with momentum: {hs('optimizer=sgd')}"],
+   ["Dropout", f"0.2: {REF}", f"0: {hs('dropout=0')};  0.5: {hs('dropout=0.5')}"],
+   ["Weight decay (L2)", f"0: {REF}", f"0.0001: {hs('weight_decay=0.0001')}"]], [1.75, 1.45, 3.1])
+P(f"The best settings were double the filters ({h('width=2')}%) and five blocks ({h('blocks=5')}%), about one point above the "
+  f"reference. A learning rate of 0.0003 was worst ({h('lr=0.0003')}%). Most other differences are no larger than the variation "
+  f"between seeds, so the model is not sensitive to its settings. We kept the reference configuration. Doubling the filters "
+  f"gives a model about four times larger ({hp.loc[('smallcnn', 'width=2'), 'params'] / 1e6:.2f}M parameters) for one point, which "
+  f"works against the goal of a lightweight model.")
+P(f"For the larger models we tested the learning rate with one seed. ResNet-18 scored {h('reference', 'resnet18')}%, "
+  f"{h('lr=0.0003', 'resnet18')}% and {h('lr=0.0001', 'resnet18')}% at 0.001, 0.0003 and 0.0001. MobileNetV2 scored "
+  f"{h('reference', 'mobilenetv2')}%, {h('lr=0.0003', 'mobilenetv2')}% and {h('lr=0.0001', 'mobilenetv2')}%. The shared rate of 0.001 "
+  f"is therefore fair to all three.")
+FIG("hparams.png", "Small CNN validation macro-F1 for every setting. The reference is in blue, and the axis does not start at "
+    "zero.", 4.9)
+
+H("5.8 Five-fold cross-validation", 2)
+CVN = [("Random forest (shortcuts only)", "shortcut_forest", False), ("ResNet-18", "resnet18", False),
+       ("MobileNetV2", "mobilenetv2", False), ("Small CNN", "smallcnn", False), ("Small CNN, robust training", "smallcnn", True)]
+T("Cross-validation results (%, mean ± SD over five folds).",
+  ["Model", "Accuracy", "Macro-F1", "Accuracy, both changes", "Accuracy, constant byte*"],
+  [[lab, ms(cv.loc[(m, b, "standard")], "accuracy"), ms(cv.loc[(m, b, "standard")], "macro_f1"),
+    *("–" if m == "shortcut_forest" else ms(cv.loc[(m, b, t)], "accuracy") for t in ("both", "fill"))] for lab, m, b in CVN],
+  [2.0, 1.0, 1.0, 1.15, 1.15])
+pf = folds[folds.test == "standard"].pivot_table(index="fold", columns=["model", "robust"], values="macro_f1")
+diff = 100 * (pf[("smallcnn", True)] - pf[("smallcnn", False)])
+T("Macro-F1 (%) on normal images in each fold.", ["Model", *(f"Fold {i + 1}" for i in range(5))],
+  [[lab, *(f"{100 * v:.1f}" for v in pf[(m, b)])] for lab, m, b in CVN], [2.2, 0.8, 0.8, 0.8, 0.8, 0.8])
+P(f"The folds agree with the main split, and the small standard deviations on normal images show that these scores do not depend on one "
+  f"lucky split. ResNet-18 and the small CNN have equal accuracy. Robust training changes the small CNN’s macro-F1 on normal images "
+  f"by {diff.mean():.1f} ± {diff.std():.1f} points, so there is no clear cost, and it raises accuracy under both changes from "
+  f"{pc(cv.loc[('smallcnn', False, 'both'), 'accuracy_mean'])} to {pc(cv.loc[('smallcnn', True, 'both'), 'accuracy_mean'])}.")
+
+H("5.9 Final model and detailed results", 2)
+P(f"**We select the small CNN with shortcut-robust training.** Robust ResNet-18 scores almost the same "
+  f"({pc(A('resnet18', True, 'standard'))} against {pc(A('smallcnn', True, 'standard'))} on normal images and "
+  f"{pc(A('resnet18', True, 'both'))} against {pc(A('smallcnn', True, 'both'))} with both changes), but it is {ratio:.0f} times "
+  f"larger and {big.cpu_ms_mean / small.cpu_ms_mean:.0f} times slower on a CPU. The small model is also steadier than MobileNetV2 "
+  f"across seeds. Of the three seeds we use the one with the best validation score (seed {final['seed']}), without looking at the "
+  f"test set.")
+fa = report.loc["macro avg"]
+P(f"On the {sc['test']:,} normal test images this model has {pc(report.loc['accuracy', 'precision'])} accuracy, "
+  f"{pc(fa.precision)} macro precision, {pc(fa.recall)} macro recall and {pc(fa['f1-score'])} macro-F1. It makes "
+  f"{round((1 - report.loc['accuracy', 'precision']) * sc['test'])} errors, and the largest group is between two close variants, "
+  f"Swizzor.gen!E and Swizzor.gen!I (Figure 10).")
+T(f"Classification report of the final model on normal test images (%).", ["Family", "Precision", "Recall", "F1-score", "Images"],
+  [[f, *(f"{100 * report.loc[f, c]:.1f}" for c in ("precision", "recall", "f1-score")), int(report.loc[f, "support"])]
+   for f in report.index if f != "accuracy"], [1.8, 1.0, 1.0, 1.0, 0.9])
+FIG("final_confusion_matrix.png", "Confusion matrix of the final model on normal test images.", 5.9)
+
+H("5.10 External evaluation on MaleVis", 2)
+other = int(direct.loc[("smallcnn", True, "Other"), "n"])
+P(f"MaleVis contains byte images from a different source: 25 malware families and one class of other files. We converted the "
+  f"224×224 images to grayscale and resized them to 128×128. We removed {exr['leaked_removed']} training images that are exact "
+  f"copies of test images, which left {exr['n_train']:,} training, {exr['n_val']:,} validation and {exr['n_test']:,} test images.")
+P(f"**Using Malimg models directly does not work.** Only two family names, Allaple and Autorun, clearly appear in both "
+  f"datasets. The final model assigns {pc(direct.loc[('smallcnn', True, 'Allaple'), 'same_name_mean'], 0)} of MaleVis Allaple images "
+  f"to an Allaple family and none of the Autorun images to Autorun.K. The confidence warning helps: it flags "
+  f"{pc(direct.loc[('smallcnn', True, 'Allaple'), 'below_threshold_mean'], 0)} of the Allaple and "
+  f"{pc(direct.loc[('smallcnn', True, 'Autorun'), 'below_threshold_mean'], 0)} of the Autorun images as uncertain.")
+P("There are several likely reasons. The two datasets were collected at different times, so the same name can cover different "
+  "variants. MaleVis images store three bytes per pixel in colour and have a fixed square size, so their texture changes and "
+  "the file-size cue disappears. Malimg also has only 16 distinct Autorun.K images to learn from.")
+T("Same architectures trained and tested on MaleVis (%, mean ± SD, three seeds).",
+  ["Model", "Accuracy", "Macro-F1", "Accuracy, zeros to noise", "Macro-F1, zeros to noise"],
+  [[lab, *(ms(ext.loc[(m, b, t)], c) for t in ("standard", "noise") for c in ("accuracy", "macro_f1"))] for lab, m, b in CVN[1:]],
+  [2.0, 1.0, 1.0, 1.15, 1.15])
+E = lambda m, b, t, c="macro_f1": ext.loc[(m, b, t), c + "_mean"]
+P(f"**The method generalises when it is trained on the new data.** The small CNN stays within "
+  f"{100 * (E('resnet18', False, 'standard') - E('smallcnn', False, 'standard')):.1f} points of ResNet-18 in macro-F1. Robust "
+  f"training raises the small CNN’s macro-F1 under noise from {pc(E('smallcnn', False, 'noise'))} to "
+  f"{pc(E('smallcnn', True, 'noise'))}, at a cost of "
+  f"{100 * (E('smallcnn', False, 'standard') - E('smallcnn', True, 'standard')):.1f} points on normal images.")
+P(f"Scores are about 8 to 14 points lower than on Malimg. MaleVis is probably harder because the file-size cue is missing and "
+  f"{pc((other - 350) / exr['n_test'], 0)} of its test images belong to the mixed class of other files, which has no common "
+  f"pattern. That class probably explains why accuracy is lower than macro-F1. The drop is consistent with our main point that Malimg "
+  f"scores are helped by easy cues.")
 
 # ---------- 5 ----------
-H("5. Discussion")
+H("6. Discussion")
+H("6.1 Hypotheses and outcomes", 2)
 T("Hypotheses and outcomes.", ["RQ", "Hypothesis", "Outcome"],
   [["RQ1", "Shortcuts alone score well above chance", f"Supported ({pc(BASE.accuracy_mean)})"],
    ["RQ2", "The small model stays within 2–3 points of the large one", "Supported (no loss)"],
    ["RQ3", "Smaller models attend more to header and artifacts", "Not supported (about 1 point, reverses by layer)"],
-   ["RQ4", "Smaller models lose more when shortcuts are removed", "Not supported (equal or smaller loss)"]], [0.6, 3.2, 2.45])
+   ["RQ4", "Smaller models lose more when shortcuts are removed", "Not supported (equal or smaller loss)"],
+   ["Method", "Robust training reduces the loss at little cost", "Supported for trained changes; partly for held-out changes"]], [0.6, 3.2, 2.45])
 P("**Do lightweight classifiers cheat more as they shrink? We found no evidence that they do.** A small CNN is as accurate "
   "as ResNet-18 and no more fragile. The stronger finding concerns the dataset: three numbers almost match a deep network, "
   "and all models collapse when zero bytes change. High Malimg accuracy should not be read as proof that a model understands "
@@ -299,20 +503,24 @@ P("RQ3 and RQ4 also disagree in a useful way. Grad-CAM suggests that little atte
   "its heat falls on the neighbouring content. Heatmaps alone are weak evidence that a model is free of shortcuts.")
 P("We recommend that Malimg studies report a shortcut-only baseline, remove or group duplicates before splitting, and test on "
   "modified images as well as reporting accuracy.")
-
-# ---------- 6 ----------
-H("6. Demo application")
-P("The Gradio app (app.py) accepts a byteplot image and shows the predicted family and confidence, the Grad-CAM overlay and "
-  "the content, header and artifact shares. It also compares all three models on the same image. A warning appears when "
-  "confidence falls below a threshold, set at the 5th percentile of confidence on correct validation predictions. The app "
-  "accepts images only, so no malware is executed or handled.")
-FIG("demo_app.jpg", "The demo on an Agent.FYI test image. All three models agree on the family, but the small CNN puts 41% of its "
-    "heat on zero bytes, against 17% for ResNet-18.", 4.6)
-
-# ---------- 7 ----------
-H("7. Limitations")
+H("6.2 Comparison with published results", 2)
+T("Published Malimg accuracy next to ours.", ["Work", "Approach", "Accuracy (%)", "Duplicates kept together"],
+  [["Nataraj et al. [1]", "Texture features, nearest neighbours", "about 98", "Not checked"],
+   ["[11], 2025", "Family classification study", "99.52", "Not checked"], ["[12], 2025", "Per-class bias adjustment", "99.69", "Not checked"],
+   ["HFDNet [6], 2026", "Lightweight network, 104.3K parameters", "96.28", "Not checked"],
+   ["Ours, baseline", f"Small CNN, {small.params / 1e3:.0f}K parameters", ms(small, "accuracy"), "Yes"],
+   ["Ours, proposed", "Small CNN, robust training", ms(SM("standard"), "accuracy"), "Yes"]], [1.4, 2.5, 1.1, 1.25])
+P("These numbers are not directly comparable, because the splits differ, our test set keeps duplicates out and covers 22 "
+  "families. Our accuracy is slightly below the highest published values. We did not aim to beat them. Our contribution is that "
+  "the proposed model keeps its accuracy when shape and padding change, which the published accuracy does not measure.")
+H("6.3 Strengths", 2)
+B("Duplicates cannot leak between training and test, and results are repeated over three seeds and five folds.",
+  "The proposed method adds no parameters and no prediction time, and works for all three architectures.",
+  "Robustness is tested on changes never used in training, and unfavourable results are reported.",
+  "The final model is 0.77 MB and takes about 4 ms per image on one CPU thread, so it suits small devices.")
+H("6.4 Limitations", 2)
 B("**The modifications do not fully remove file size.** Padding to a square shows the image’s shape through its borders, and "
-  "resizing changes texture by an amount that depends on size. Retrained models may still use this.",
+  "resizing changes texture by an amount that depends on size. Robust models may still use this.",
   "**Modified images are unfamiliar to the models.** Part of each accuracy drop may come from that and not from lost "
   "shortcuts. The control only partly rules this out, because noise resembles the compressed content in many files.",
   "**Region masks are approximate.** Malimg has no original executables, 1,024 bytes is a typical header size, and zero bytes "
@@ -322,20 +530,40 @@ B("**The modifications do not fully remove file size.** Padding to a square show
   "of variation.",
   "**The paired tests treat images as independent,** although images in a family are similar, so the p-values are too "
   "optimistic.",
-  "**Only one dataset and 22 of 25 families are tested.** Some near-duplicates beyond the hash threshold may remain across "
-  "splits.")
+  "**Only 22 of 25 Malimg families are tested,** and some near-duplicates beyond the hash threshold may remain across splits.",
+  "**Robust training does not cover every change.** Appended bytes still cause large losses, and we did not test attacks "
+  "designed against the model.",
+  "**The hyperparameter study changes one setting at a time,** so combinations may do better. Robust training was run "
+  "with the reference settings only.")
 
+# ---------- 6 ----------
+H("7. Application and deployment")
+P("The Gradio web app (app.py) uses the proposed model by default and runs on a laptop CPU. It accepts a byteplot image and "
+  "shows the predicted family and confidence, the Grad-CAM overlay and the content, header and artifact shares. It also "
+  "compares all four models on the same image. **The user can change the image’s shortcuts before classifying it**, which shows "
+  "the main result of this project directly. A warning appears when confidence falls below a threshold, set at the 5th "
+  "percentile of confidence on correct validation predictions. The app accepts images only, so no malware is executed or "
+  "handled.")
+FIG("demo_app.jpg", "The application on an Agent.FYI test image after both shortcuts are changed. The proposed model still gives the "
+    "correct family and warns that its confidence is low. ResNet-18 and MobileNetV2 give wrong families, MobileNetV2 with 98.6% "
+    "confidence.", 4.7)
+
+# ---------- 7 ----------
 H("8. Conclusion")
 P(f"On a duplicate-aware Malimg split, a {small.params / 1e3:.0f}K-parameter CNN matched ResNet-18 and showed no consistent sign "
-  f"of relying more on shortcuts. File shape and zero-byte fraction alone reached {pc(BASE.accuracy_mean)}, and every model "
-  f"failed when those cues were changed. Small models look like a reasonable choice for this task, but Malimg accuracy is not "
-  f"good evidence that any model will work on new malware. Future work should repeat the test on other datasets, such as "
-  f"MaleVis, retrain all three sizes on modified images, and vary width within one architecture to isolate model size.")
+  f"of relying more on shortcuts. File shape and zero-byte fraction alone reached {pc(BASE.accuracy_mean)}, and every normally "
+  f"trained model failed when those cues were changed. Shortcut-robust training fixed this for the changes it was trained on, "
+  f"with {pc(SM('both').accuracy_mean)} accuracy in place of {pc(SM('both', False).accuracy_mean)} and no clear cost on normal Malimg images. It "
+  f"helped with one held-out change and not reliably with appended bytes. Cross-validation and MaleVis support the same conclusions.")
+P("Small models look like a good choice for this task, but high Malimg accuracy is not evidence that any model will work on new "
+  "malware. Future work should add appended bytes to the training changes, test attacks designed against the model, and vary "
+  "width within one architecture to isolate the effect of model size.")
 
 H("Reproducibility")
-P("Code: https://github.com/ZiaMalik-wq/ANN_LabFinalProject. The notebook notebooks/02_full_pipeline.ipynb runs data "
-  "preparation, training, RQ1–RQ4, figures and the demo. The main models were trained on a Google Colab Tesla T4, and the "
-  "retrained small CNN on a laptop CPU with python -m src.train --models smallcnn --variant both, then python -m "
+P("Code: https://github.com/ZiaMalik-wq/ANN_LabFinalProject. Notebook 02_full_pipeline.ipynb runs data preparation, training, "
+  "RQ1–RQ4, figures and the demo. Notebook 03_guideline_experiments.ipynb runs robust training, cross-validation, the "
+  "hyperparameter study and MaleVis, and python -m src.summarize builds their tables and figures. The main models were trained on a Google Colab Tesla T4, and the "
+  "small CNN trained only on modified images on a laptop CPU with python -m src.train --models smallcnn --variant both, then python -m "
   "src.followup.")
 
 H("References")
@@ -360,7 +588,8 @@ cells = [p for t in doc.tables for row in t.rows for c in row.cells for p in c.p
 for p in [*doc.paragraphs, *cells]:
     for run in p.runs:
         for old, new in MAP.items():
-            run.text = run.text.replace(f"[{old}]", f"[{new}]") if f"[{old}]" in run.text else run.text
+            if f"[{old}]" in run.text:  # assigning run.text would delete a picture in the run
+                run.text = run.text.replace(f"[{old}]", f"[{new}]")
 
 foot = sec.footer.paragraphs[0]
 foot.alignment = C
